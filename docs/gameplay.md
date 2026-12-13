@@ -417,7 +417,10 @@ SIGINT or SIGTERM (Ctrl+C, `make stop`, `docker stop`) writes any change not yet
 exits. The file's folder is created if it is missing. A relative path is taken from the folder the
 server starts in. The file must outlive the server: not `/tmp`, which a reboot empties, and not a
 container's own disk, which a rebuild replaces (mount a volume at `/var/lib/zubspace`). If the file
-is missing at startup the server logs `monthly_stats_missing` and the month starts empty.
+is missing at startup the server logs `monthly_stats_missing` and the month starts empty. If the
+server can't create the folder or write there, it refuses to start rather than keep points only in
+memory. Outside the container image nothing creates `/var/lib/zubspace`: a systemd unit can add
+`StateDirectory=zubspace`, which creates it for the unit's user.
 
 | Setting | Environment | Default | 17th Parallel |
 | --- | --- | --- | --- |
@@ -425,7 +428,7 @@ is missing at startup the server logs `monthly_stats_missing` and the month star
 | `persistent_points` | `ZUBSPACE_SERVER_PERSISTENT_POINTS` | `false` | `true` |
 | `bounty_records` | `ZUBSPACE_SERVER_BOUNTY_RECORDS` | `false` | `true` |
 
-Either store without `stats_file` is a startup error.
+Either store without `stats_file`, or with one the server can't write, is a startup error.
 
 **Buying.** A zone whose `arena.conf` has a server-only `[Buy]` section sells
 items for points with `?buy=item` (`?buy item` also works); `?buy` alone lists

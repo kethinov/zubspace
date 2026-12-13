@@ -302,13 +302,16 @@ fn enabled(state: &ServerState) -> bool {
 }
 
 /// Read the stats file at startup. A missing file starts empty; a file from an
-/// earlier month is left for the first save to replace.
+/// earlier month is left for the first save to replace. A file the server
+/// can't write is an error: points would live only in memory and every restart
+/// would quietly reset them.
 pub(crate) fn load(state: &mut ServerState, now: SystemTime) -> Result<(), String> {
     state.monthly.period = Period::of(now);
     if !enabled(state) {
         return Ok(());
     }
     let path = state.config.stats_file.clone().expect("enabled");
+    check_writable(&path)?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -533,6 +536,24 @@ pub(crate) fn save_pending(state: &mut ServerState) {
     if enabled(state) && state.monthly.dirty_since.is_some() {
         save(state);
     }
+}
+
+/// Proves a save can succeed: creates the file's folder if it is missing and
+/// writes and removes the temporary file a save goes through.
+fn check_writable(path: &str) -> Result<(), String> {
+    let temporary = format!("{path}.tmp");
+    std::path::Path::new(path)
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&temporary, b""))
+        .and_then(|()| std::fs::remove_file(&temporary))
+        .map_err(|error| {
+            format!(
+                "stats file {path} can't be saved ({error}); create its folder and let the \
+                 server's user write to it, or point stats_file somewhere it can"
+            )
+        })
 }
 
 /// Write the stores now, replacing the file atomically. The file's folder is

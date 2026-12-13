@@ -304,6 +304,36 @@ fn a_new_month_clears_points_and_records_and_saves_them() {
 }
 
 #[test]
+fn a_stats_file_the_server_cannot_write_stops_it_starting() {
+    // A folder that can't be created, even by root: its parent is a file.
+    let blocker = std::env::temp_dir().join(format!(
+        "zubspace-unwritable-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    std::fs::write(&blocker, b"").unwrap();
+    let mut state = ServerState::default();
+    state.config.stats_file = Some(
+        blocker
+            .join("zubspace")
+            .join("stats.json")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    state.config.persistent_points = true;
+    let november = std::time::UNIX_EPOCH + Duration::from_secs(1_796_083_100);
+    let error = crate::monthly::load(&mut state, november).unwrap_err();
+    assert!(error.contains("can't be saved"), "{error}");
+    // A writable location still starts, and the probe leaves nothing behind.
+    std::fs::remove_file(&blocker).unwrap();
+    let path = blocker.join("stats.json");
+    state.config.stats_file = Some(path.to_string_lossy().into_owned());
+    crate::monthly::load(&mut state, november).unwrap();
+    assert!(std::fs::read_dir(&blocker).unwrap().next().is_none());
+    std::fs::remove_dir_all(&blocker).unwrap();
+}
+
+#[test]
 fn a_name_belongs_to_its_first_player_for_the_month() {
     use crate::identity::{LoginAdmissionError, admit_player_login};
     let directory = std::env::temp_dir().join(format!(
