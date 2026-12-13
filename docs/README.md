@@ -19,6 +19,7 @@ overview; the rest go deeper into one area each.
 | [Observability](observability.md) | Server logs, Prometheus metrics and player experience reports |
 | [E2E diagnostics](e2e-diagnostics.md) | Diagnostic profiles and evidence used by the browser test suites |
 | [Test spawn regions](test-spawn-regions.md) | Fixed spawn regions for focused browser tests |
+| [Browser lanes](browser-lanes.md) | Short single-claim browser tests against a scripted-route bot |
 
 Provenance records that ship inside the release images:
 

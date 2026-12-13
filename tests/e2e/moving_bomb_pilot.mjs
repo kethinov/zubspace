@@ -87,7 +87,30 @@ export function movingBombNeedsVelocityControl(plan, targetInFireRange) {
   return !targetInFireRange || (plan.velocityError > 24 && !aimableShot);
 }
 
+// A Chaos Warbird cruises at 201 px/s (InitialSpeed 2010) while a hunting
+// bot closes at up to 325 px/s, so plain thrust can't hold a blast-safe
+// distance from it. Afterburner (Shift, a genuine key) lifts the pilot to the
+// same 325 px/s MaximumSpeed. It costs 120 energy/s against 115/s recharge,
+// so the pilot holds it only above cruise speed and with two bombs (2 x 350)
+// in reserve. Each step releases Shift before returning, so the separate
+// bomb key press can never become Shift+Z (mine).
+export const MOVING_BOMB_CRUISE_SPEED = 190;
+export const MOVING_BOMB_AFTERBURNER_RESERVE = 700;
+
+function withAfterburner(step, plan, metrics) {
+  const thrusting = step.keys.includes("w") || step.keys.includes("s");
+  const fast = Math.hypot(plan.desiredVelocityX, plan.desiredVelocityY) > MOVING_BOMB_CRUISE_SPEED;
+  const reserve = Number.isFinite(metrics.playerEnergy) &&
+    metrics.playerEnergy >= MOVING_BOMB_AFTERBURNER_RESERVE;
+  if (!thrusting || !fast || !reserve) return step;
+  return { ...step, keys: [...step.keys, "Shift"], afterburner: true };
+}
+
 export function movingBombControlStep(plan, metrics) {
+  return withAfterburner(movingBombThrustStep(plan, metrics), plan, metrics);
+}
+
+function movingBombThrustStep(plan, metrics) {
   const accelX = plan.desiredVelocityX - metrics.playerVelocityX;
   const accelY = plan.desiredVelocityY - metrics.playerVelocityY;
   const error = Math.hypot(accelX, accelY);
@@ -110,3 +133,4 @@ export function movingBombControlStep(plan, metrics) {
   }
   return { keys: [reverse ? "s" : "w"], holdMs: Math.min(55, Math.max(4, error * 2.7)), action: "thrust" };
 }
+

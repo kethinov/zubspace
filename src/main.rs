@@ -300,8 +300,9 @@ mod warp;
 use warp::continuum_default_spawn_radius;
 use warp::{
     antiwarp_settle_active, apply_set_coordinates_to_ship, is_antiwarped_by_enemy,
-    manual_warp_bomb_cooldown_after, portal_place_available, warp_available, warp_energy_after,
-    warp_prize_destination, warp_prize_velocity_after, warp_velocity_after,
+    manual_warp_bomb_cooldown_after, portal_place_available, warp_available,
+    warp_blocked_by_energy, warp_energy_after, warp_prize_destination, warp_prize_velocity_after,
+    warp_velocity_after,
 };
 
 fn window_conf() -> Conf {

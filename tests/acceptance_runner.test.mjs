@@ -44,7 +44,8 @@ esac
         cwd: repo, encoding: "utf8", timeout: 20_000,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HYPRLAND_INSTANCE_SIGNATURE: "",
           ACCEPTANCE_ACTION: action, ACCEPTANCE_CALLS: path.join(root, "calls"),
-          ZUBSPACE_FROZEN_MATRIX_DIR: evidence, ZUBSPACE_FOCUSED_ACCEPTANCE_DIR: evidence },
+          ZUBSPACE_FROZEN_MATRIX_DIR: evidence, ZUBSPACE_FOCUSED_ACCEPTANCE_DIR: evidence,
+          ZUBSPACE_LANE_ACCEPTANCE_DIR: evidence },
       });
       assert.ifError(result.error);
       return { ...result, calls: fs.existsSync(path.join(root, "calls"))
@@ -55,8 +56,8 @@ esac
   };
 }
 
-for (const runner of ["frozen_matrix.sh", "focused_acceptance.sh"]) {
-  const focused = runner.startsWith("focused"), records = focused ? "lanes" : "steps";
+for (const runner of ["frozen_matrix.sh", "focused_acceptance.sh", "lane_acceptance.sh"]) {
+  const focused = runner !== "frozen_matrix.sh", records = focused ? "lanes" : "steps";
   const runCount = focused ? "runLanes" : "runSteps", requested = focused ? "requestedLanes" : "requestedSteps";
   test(`${runner}: a clean successful range retains exact HEAD and actual counts`, t => {
     const f = fixture(t, runner), result = f.run();

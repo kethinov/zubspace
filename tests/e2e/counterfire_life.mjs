@@ -2,6 +2,12 @@
 // existing exact-life browser readiness waiter; this helper grants no authority.
 import { serverLogField } from '../../tools/server_log_fields.mjs';
 import { playerShipReady } from './player_ship_identity.mjs';
+import { parseServerDeathEvents } from '../../tools/server_events.mjs';
+
+// Authoritative deaths of `humanId` in a log slice, by the life each ended.
+export function humanDeathsDuring(logText, humanId) {
+  return parseServerDeathEvents(logText).filter(death => death.victimId === humanId);
+}
 
 export function counterfireAssignmentWitness(text, {humanId, sinceTick, botIds}) {
   const latest = new Map();
@@ -67,12 +73,31 @@ export async function alignCounterfireAssignment({read, changeShip, waitUntil, s
       return {keysOnly: true, desiredBotId, humanLifeSeq: before.playerLifeSeq, changes, observations};
     }
     if (attempt + 1 === botIds.length) break;
+    const changeLogStart = server.logs.length;
     const selection = await changeShip(before, before.playerShip === 0 ? 6 : 0,
       (label, predicate, timeout) => waitUntil(label, predicate, Math.min(timeout, remaining())));
     const after = await read();
-    if (!playerShipReady(after) || scope(after) !== originalScope ||
-        after.playerLifeSeq !== ((before.playerLifeSeq + 1) >>> 0))
+    if (!playerShipReady(after) || scope(after) !== originalScope)
       throw new Error('counterfire assignment requires an exact genuine replacement life');
+    const advance = (after.playerLifeSeq - before.playerLifeSeq) >>> 0;
+    if (advance !== 1) {
+      // A hostile bot may kill the pilot during the ship change. Each extra
+      // life must be an authoritative death of this pilot, of exactly the
+      // lives between; then the assignment is observed afresh for the new
+      // life. Any other skip still fails closed.
+      const deaths = humanDeathsDuring(server.logs.slice(changeLogStart).join(''), before.selfPlayerId);
+      const ended = deaths.map(death => death.victimLifeSeq).sort((a, b) => a - b);
+      const explained = advance > 1 && advance < 0x80000000 && deaths.length === advance - 1 &&
+        ended.every(lifeSeq => ((lifeSeq - before.playerLifeSeq) >>> 0) < advance) &&
+        new Set(ended).size === ended.length;
+      if (!explained)
+        throw new Error('counterfire assignment requires an exact genuine replacement life');
+      changes.push({...selection, interruptedByDeaths: deaths.map(death => ({
+        killerId: death.killerId, victimLifeSeq: death.victimLifeSeq, damageSeq: death.damageSeq}))});
+      attempt -= 1;
+      remaining();
+      continue;
+    }
     changes.push(selection);
     remaining();
   }

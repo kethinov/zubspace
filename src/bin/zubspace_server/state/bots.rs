@@ -79,6 +79,9 @@ pub(crate) struct ServerBot {
     /// to combat space. The route is planned once and consumed waypoint by
     /// waypoint so a complex safe boundary cannot stall the 60 Hz tick.
     pub(crate) safe_egress_path: VecDeque<(u16, u16)>,
+    /// The idle patrol point this bot reached last. Patrol skips it until
+    /// the bot reaches another, so it can't dither at the edge of one point.
+    pub(crate) idle_patrol_reached: Option<(f32, f32)>,
     /// Bounded tangent retained after wall contact so a moving target cannot
     /// reverse the bot's escape direction before it rounds the obstacle.
     pub(crate) wall_follow_until_tick: Option<u32>,
@@ -124,6 +127,112 @@ pub(crate) struct ServerBot {
     /// servers do not contain this field or behavior.
     #[cfg(debug_assertions)]
     pub(crate) e2e_passive_fire_life_seqs: Vec<u32>,
+    /// Debug-E2E-only scripted route (`ZUBSPACE_SERVER_TEST_BOT_ROUTE`). When
+    /// set, every life of the bot shuttles along a fixed horizontal line at a
+    /// fixed speed and never fires or collects prizes, so a browser lane can
+    /// aim at a known trajectory. Damage, recharge, death and respawn stay
+    /// ordinary. Release servers do not contain this field or behavior.
+    #[cfg(debug_assertions)]
+    pub(crate) e2e_route: Option<E2eBotRoute>,
+}
+
+/// A horizontal shuttle between `(x - half_length, y)` and
+/// `(x + half_length, y)` at `speed` pixels per second.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct E2eBotRoute {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) half_length: f32,
+    pub(crate) speed: f32,
+    /// Which endpoint the bot is heading for.
+    pub(crate) eastbound: bool,
+    /// Turret mode (`ZUBSPACE_SERVER_TEST_BOT_FIRE_TICKS`): instead of
+    /// shuttling, the bot slides along its line to sit directly across from
+    /// the nearest human, stops, faces it and fires its ordinary guns at most
+    /// once per this many ticks.
+    pub(crate) fire_interval_ticks: Option<u32>,
+}
+
+#[cfg(debug_assertions)]
+impl E2eBotRoute {
+    /// Parses `x,y,half_length,speed` in pixels.
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        let parts = value
+            .split(',')
+            .map(|part| part.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| format!("expected x,y,half_length,speed in pixels, got {value:?}"))?;
+        let [x, y, half_length, speed] = parts[..] else {
+            return Err(format!(
+                "expected x,y,half_length,speed in pixels, got {value:?}"
+            ));
+        };
+        if !(x.is_finite() && y.is_finite() && half_length > 0.0 && speed > 0.0)
+            || !half_length.is_finite()
+            || !speed.is_finite()
+        {
+            return Err(format!(
+                "route needs finite coordinates and a positive length and speed, got {value:?}"
+            ));
+        }
+        Ok(Self {
+            x,
+            y,
+            half_length,
+            speed,
+            eastbound: true,
+            fire_interval_ticks: None,
+        })
+    }
+
+    fn endpoint(&self) -> (f32, f32) {
+        let offset = if self.eastbound {
+            self.half_length
+        } else {
+            -self.half_length
+        };
+        (self.x + offset, self.y)
+    }
+
+    /// The velocity for one tick from `(x, y)`: straight at the current
+    /// endpoint at the route's speed, turning back once the endpoint is
+    /// within this tick's travel. A bot that starts off the line (a fresh
+    /// spawn) flies straight to the eastern endpoint and joins the shuttle.
+    ///
+    /// With `hold_x` (turret mode with a human to face) it instead flies to
+    /// the point on its line nearest `hold_x` and stops there.
+    pub(crate) fn step(
+        &mut self,
+        x: f32,
+        y: f32,
+        dt_seconds: f32,
+        hold_x: Option<f32>,
+    ) -> (f32, f32) {
+        let reach = self.speed * dt_seconds;
+        if let Some(hold_x) = hold_x {
+            let target_x = hold_x.clamp(self.x - self.half_length, self.x + self.half_length);
+            let dx = target_x - x;
+            let dy = self.y - y;
+            let distance = dx.hypot(dy);
+            if distance <= reach {
+                return (
+                    dx / dt_seconds.max(f32::EPSILON),
+                    dy / dt_seconds.max(f32::EPSILON),
+                );
+            }
+            return (dx / distance * self.speed, dy / distance * self.speed);
+        }
+        let (mut target_x, mut target_y) = self.endpoint();
+        if (target_x - x).hypot(target_y - y) <= reach {
+            self.eastbound = !self.eastbound;
+            (target_x, target_y) = self.endpoint();
+        }
+        let dx = target_x - x;
+        let dy = target_y - y;
+        let distance = dx.hypot(dy).max(f32::EPSILON);
+        (dx / distance * self.speed, dy / distance * self.speed)
+    }
 }
 
 impl ServerBot {
@@ -243,10 +352,13 @@ impl ServerBot {
         }
     }
 
+    /// A debug E2E passive life neither fires nor collects prizes
+    /// (`ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ`).
     pub(crate) fn e2e_passive_fire_active(&self) -> bool {
         #[cfg(debug_assertions)]
         {
-            return self.e2e_passive_fire_life_seqs.contains(&self.life_seq);
+            return self.e2e_route.is_some()
+                || self.e2e_passive_fire_life_seqs.contains(&self.life_seq);
         }
         #[cfg(not(debug_assertions))]
         false
@@ -611,6 +723,8 @@ impl ServerState {
             debug_e2e_stationary_bot_after_first_human_damage();
         #[cfg(debug_assertions)]
         let e2e_passive_fire_life_seqs = debug_e2e_passive_bot_life_seqs();
+        #[cfg(debug_assertions)]
+        let e2e_route = debug_e2e_bot_route();
         let mut detector_entropy = vec![0u8; count * 8];
         if getrandom::fill(&mut detector_entropy).is_err() {
             tracing::warn!(
@@ -694,6 +808,7 @@ impl ServerState {
                 objective_position_sequence: 0,
                 prize_effect_rng_seed: crate::authority_prizes::SECURITY_PRIZE_SEED,
                 safe_egress_path: VecDeque::new(),
+                idle_patrol_reached: None,
                 wall_follow_until_tick: None,
                 wall_follow_x: 0,
                 wall_follow_y: 0,
@@ -708,6 +823,8 @@ impl ServerState {
                 e2e_stationary_after_first_human_damage,
                 #[cfg(debug_assertions)]
                 e2e_passive_fire_life_seqs: e2e_passive_fire_life_seqs.clone(),
+                #[cfg(debug_assertions)]
+                e2e_route,
             };
             bot.reset_loadout_at_tick(0);
             tracing::debug!(player_id = id, name = %bot.player.name,
@@ -800,6 +917,30 @@ fn debug_e2e_stationary_bot_after_first_human_damage() -> bool {
             "ZUBSPACE_SERVER_TEST_STATIONARY_BOT_AFTER_HUMAN_DAMAGE must be 0, 1, false, or true, got {value:?}"
         ),
     }
+}
+
+#[cfg(debug_assertions)]
+fn debug_e2e_bot_route() -> Option<E2eBotRoute> {
+    let fire = std::env::var("ZUBSPACE_SERVER_TEST_BOT_FIRE_TICKS").ok();
+    let Ok(value) = std::env::var("ZUBSPACE_SERVER_TEST_BOT_ROUTE") else {
+        assert!(
+            fire.is_none(),
+            "ZUBSPACE_SERVER_TEST_BOT_FIRE_TICKS needs ZUBSPACE_SERVER_TEST_BOT_ROUTE"
+        );
+        return None;
+    };
+    let mut route = E2eBotRoute::parse(&value)
+        .unwrap_or_else(|error| panic!("ZUBSPACE_SERVER_TEST_BOT_ROUTE: {error}"));
+    route.fire_interval_ticks = fire.map(|ticks| {
+        ticks
+            .parse::<u32>()
+            .ok()
+            .filter(|ticks| *ticks > 0)
+            .unwrap_or_else(|| {
+                panic!("ZUBSPACE_SERVER_TEST_BOT_FIRE_TICKS must be a positive u32, got {ticks:?}")
+            })
+    });
+    Some(route)
 }
 
 #[cfg(debug_assertions)]
@@ -1064,6 +1205,78 @@ mod tests {
             !bot.e2e_stationary_motion_active(false, deadline),
             "an unnamed hostile successor must resume ordinary pursuit"
         );
+    }
+
+    #[test]
+    fn a_route_parses_pixels_and_rejects_bad_values() {
+        let route = E2eBotRoute::parse("8200, 8500,160,160").expect("route");
+        assert_eq!(
+            (route.x, route.y, route.half_length, route.speed),
+            (8200.0, 8500.0, 160.0, 160.0)
+        );
+        assert!(route.eastbound);
+        for bad in [
+            "",
+            "1,2,3",
+            "1,2,3,4,5",
+            "a,2,3,4",
+            "1,2,0,4",
+            "1,2,3,-4",
+            "1,2,inf,4",
+        ] {
+            assert!(E2eBotRoute::parse(bad).is_err(), "{bad:?} is rejected");
+        }
+    }
+
+    #[test]
+    fn a_turret_route_stops_across_from_its_human_and_stays_on_its_line() {
+        let mut route = E2eBotRoute::parse("0,0,100,100").expect("route");
+        let (mut x, mut y) = (60.0_f32, 50.0_f32);
+        for _ in 0..300 {
+            let (vx, vy) = route.step(x, y, 0.01, Some(-30.0));
+            x += vx * 0.01;
+            y += vy * 0.01;
+        }
+        assert!(
+            (x + 30.0).abs() < 1e-3 && y.abs() < 1e-3,
+            "it holds at (-30, 0): ({x}, {y})"
+        );
+        assert_eq!(
+            route.step(x, y, 0.01, Some(-30.0)),
+            (0.0, 0.0),
+            "it stays put"
+        );
+        // A human beyond the end of the line is faced from that end.
+        for _ in 0..300 {
+            let (vx, vy) = route.step(x, y, 0.01, Some(500.0));
+            x += vx * 0.01;
+            y += vy * 0.01;
+        }
+        assert!((x - 100.0).abs() < 1e-3, "it stops at the east end ({x})");
+    }
+
+    #[test]
+    fn a_route_turns_back_within_one_tick_of_each_end() {
+        let mut route = E2eBotRoute::parse("0,0,100,100").expect("route");
+        let (mut x, mut y) = (0.0_f32, 50.0_f32);
+        let mut ends = Vec::new();
+        for _ in 0..1000 {
+            let was_eastbound = route.eastbound;
+            let (vx, vy) = route.step(x, y, 0.01, None);
+            if route.eastbound != was_eastbound {
+                ends.push(x);
+            }
+            x += vx * 0.01;
+            y += vy * 0.01;
+        }
+        assert!(y.abs() < 1e-3, "it joins the line");
+        assert!(ends.len() >= 4, "it shuttles ({ends:?})");
+        for end in ends {
+            assert!(
+                (end.abs() - 100.0).abs() <= 1.0,
+                "it turns at an end ({end})"
+            );
+        }
     }
 
     #[test]

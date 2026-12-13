@@ -4,6 +4,8 @@ const tick = value => Number.isInteger(value) && value >= 0 && value <= 0x7fff_f
 const elapsed = (a,b) => (a-b) & 0x7fff_ffff;
 // Bound to the committed server AOI constants in the native control below.
 const NEAR_RADIUS=2048;
+// Several snapshots: long enough for a dead bot to drop out of tier memory.
+const MIN_FRESH_TIER_DEATH_TICKS=20;
 export function outsideAoiRespawnEvidence(logs, death, observed, observerId, slackTicks=150) {
   if (!tick(death?.serverTick) || !tick(observed?.latestSnapshotServerTick) ||
       observed.playerId !== death.victimId || observed.lifeSeq !== death.victimNextLifeSeq ||
@@ -43,12 +45,19 @@ export function outsideAoiRespawnEvidence(logs, death, observed, observerId, sla
     // direction. Include the widest near hysteresis and rounding headroom.
     row.maximumNearEnvelope=NEAR_RADIUS+256+
       Math.min((Math.hypot(row.velocityX,row.velocityY)+1)*0.2,1024)+2;
+    // A new life can't inherit hysteresis: the server rebuilds each
+    // recipient's tier memory from every snapshot and leaves dead bots out of
+    // it, so a bot dead for more than a few snapshots is born with no tier
+    // and is promoted by the plain radius (plus predictive lead) alone.
+    row.birthNearEnvelope=configuredTicks >= MIN_FRESH_TIER_DEATH_TICKS
+      ? NEAR_RADIUS+Math.min((Math.hypot(row.velocityX,row.velocityY)+1)*0.2,1024)+2
+      : row.maximumNearEnvelope;
     rows.push(row);
   }
   rows.sort((a,b)=>a.elapsedTicks-b.elapsedTicks);
   if (rows.length<2 || rows[0].elapsedTicks<configuredTicks ||
       rows[0].elapsedTicks>configuredTicks+slackTicks ||
-      rows[0].distance<=rows[0].maximumNearEnvelope ||
+      rows[0].distance<=rows[0].birthNearEnvelope ||
       rows.at(-1).elapsedTicks<observedElapsed-10) return null;
   for(let i=1;i<rows.length;i++) {
     const gap=rows[i].elapsedTicks-rows[i-1].elapsedTicks;

@@ -83,3 +83,19 @@ test('Distance fallback at a committed door destination requires the same exact 
   assert.equal(continuousDoorReceipt({...snap,...changes},769,[event]),null);
  assert.equal(continuousDoorReceipt({...snap,current:{...snap.current,initialCount:3}},769,[event]),null);
 });
+test('a finding may end on its first on-screen frame only when that frame draws the authoritative pose',()=>{
+  const j=jump(),a=sprite(j.previous),b=sprite(j.current,{screenX:640,screenY:360,
+    authoritativeX:j.current.displayX,authoritativeY:j.current.displayY});
+  assert.equal(offscreenMotionFinding(j,[],768,[a,b]).kind,'entered-view-at-authority');
+  const stale=sprite(j.current,{screenX:640,screenY:360,
+    authoritativeX:j.current.displayX+5,authoritativeY:j.current.displayY});
+  assert.equal(offscreenMotionFinding(j,[],768,[a,stale]),null,'a visible stale pose stays a failure');
+  const firstVisible=sprite(j.previous,{screenX:640,screenY:360,
+    authoritativeX:j.previous.displayX,authoritativeY:j.previous.displayY});
+  assert.equal(offscreenMotionFinding(j,[],768,[firstVisible,sprite(j.current)]),null,
+    'a visible origin is never excused');
+  const alone=sprite(j.current,{screenX:640,screenY:360,
+    authoritativeX:j.current.displayX,authoritativeY:j.current.displayY});
+  assert.equal(offscreenMotionFinding({...j,previous:j.current},[],768,[alone]),null,
+    'there must be an off-screen frame before it');
+});

@@ -201,6 +201,32 @@ This file records the local workflow for Codex-style agents working in this repo
   queues; see [`docs/e2e-diagnostics.md`](docs/e2e-diagnostics.md) for the
   handler-pool and witness semantics.
 
+## Browser Lanes
+
+- `tests/lanes/` holds short single-claim browser lanes that aim at a
+  scripted-route bot (`ZUBSPACE_SERVER_TEST_BOT_ROUTE`, debug servers only).
+  They sit beside the older bot lanes, which stay unchanged. See
+  [`docs/browser-lanes.md`](docs/browser-lanes.md).
+- `make test-lanes` runs every lane; each also runs alone:
+  `test-lane-bomb` (moving-target bomb hits and kill),
+  `test-lane-bullet` (energy drop, kill presentation, next-life hit),
+  `test-lane-respawn` (successor deadline, position and draw),
+  `test-lane-counterfire` (a turret bot's gunfire kills the pilot; death and
+  return) and `test-lane-roster` (player list, radar, delivery/security
+  audits and disconnect cleanup).
+- `make test-lanes-firefox` (or `test-lane-<name>-firefox`) runs the same
+  lanes with a Firefox pilot through `local/bin/geckodriver` or
+  `GECKODRIVER_BIN`.
+- `make test-lane-acceptance` (`scripts/lane_acceptance.sh`) runs those five
+  lanes in Chrome and Firefox with the focused runner's clean-tree, head-pin
+  and evidence rules.
+- `make test-lane-motion` measures bot motion smoothness and frame cadence
+  under Xvfb and `make test-lanes-soak` repeats the old autonomous bot lane
+  (`ZUBSPACE_LANE_SOAK_RUNS`, default 20) for a pass rate. Both report
+  numbers and are not gates.
+- `node --test tests/lanes/` runs the lanes' aiming and evidence unit tests;
+  it is part of `test-quick`.
+
 ## Local Services
 
 - Stop the local game server and static client server: `make stop-server`

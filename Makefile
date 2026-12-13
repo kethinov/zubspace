@@ -60,6 +60,9 @@ RETAINED_GATE_ROOT ?= /tmp/zubspace-retained-external-gates
 WASM_LINKER ?= $(shell command -v rust-lld 2>/dev/null || command -v wasm-ld 2>/dev/null || ls -1 $$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld 2>/dev/null || find /nix/store -maxdepth 7 -type f \( -name rust-lld -o -name wasm-ld \) 2>/dev/null | head -1)
 
 .PHONY: \
+	test-lane-bomb test-lane-bullet test-lane-respawn test-lane-counterfire test-lane-roster test-lanes \
+	test-lane-motion test-lanes-soak test-lane-acceptance test-lane-acceptance-list \
+	test-lane-bomb-firefox test-lane-bullet-firefox test-lane-respawn-firefox test-lane-counterfire-firefox test-lane-roster-firefox test-lanes-firefox \
 	build build-all build-client build-client-release build-server dev release \
 	check-release-bundle \
 	test test-unit test-integration test-smoke test-local-all \
@@ -200,6 +203,7 @@ test-quick:
 	node --test tests/macroquad_pairing.test.mjs tests/browser_bundle.test.mjs tests/wasm_identity.test.mjs tests/e2e/chrome_key_modifiers.test.mjs tests/browser_console_evidence.test.mjs tests/e2e/browser_console_artifacts.test.mjs tests/e2e/firefox_artifact_client.test.mjs tests/e2e/keyboard_trace_reader.test.mjs tests/log_chunks.test.mjs tests/owner_projectile_trace.test.mjs tests/e2e/owner_bomb_handoff_evidence.test.mjs
 	cargo fmt --check
 	node --test tests/game_status.test.mjs tests/client_build_info.test.mjs tests/smoke_ui_contract.test.mjs tests/e2e/player_ship_identity.test.mjs tests/e2e/bot_authority_loadout.test.mjs tests/e2e/baseline_wait_packets.test.mjs tests/e2e/gate_hygiene.test.mjs tests/e2e/bot_combat_evidence.test.mjs tests/e2e/bot_pilot_safety.test.mjs tests/e2e/moving_bomb_pilot.test.mjs tests/e2e/protocol_aim_direction.test.mjs
+	node --test tests/lanes/
 	node --test tests/acceptance_runner.test.mjs tests/rtc_config.test.mjs tests/game_http_proxy.test.mjs tests/local_recording.test.mjs tests/client_debug.test.mjs tests/e2e/bot_facing.test.mjs tests/e2e/bot_detector_evidence.test.mjs tests/e2e/bot_weapon_energy_evidence.test.mjs tests/e2e/bot_projectile_presentation_evidence.test.mjs tests/e2e/held_projectile_evidence.test.mjs tests/e2e/shrapnel_reference.test.mjs
 	node --test tests/zone_cache.test.mjs tests/zone_loading.test.mjs tests/menu_admission.test.mjs tests/game_key_bridge.test.mjs tests/fullscreen.test.mjs tests/e2e/motion_staging.test.mjs tests/e2e/stale_door_staging.test.mjs tests/e2e/keyboard_lifecycle_route.test.mjs tests/e2e/keyboard_origin_recovery.test.mjs tests/e2e/chaos_chord_recovery.test.mjs tests/e2e/player_rendezvous.test.mjs tests/e2e/rendezvous_staging.test.mjs tests/e2e/smoke_encounter_preparation.test.mjs tests/e2e/chrome_input_focus.test.mjs tests/e2e/fine_input_step.test.mjs tests/e2e/rtc_route_evidence.test.mjs tests/e2e/snapshot_loss_lifecycle.test.mjs tests/e2e/recovery_membership.test.mjs tests/e2e/movement_trace_read.test.mjs tests/e2e/movement_correction_staging.test.mjs tests/e2e/authored_navigation.test.mjs tests/e2e/route_attempt_shape.test.mjs tests/e2e/natural_prize_navigation.test.mjs tests/e2e/antiwarp_scope_preparation.test.mjs tests/e2e/ship_abilities_preparation.test.mjs tests/e2e/timed_prize_preparation.test.mjs tests/e2e/portal_inventory_baseline.test.mjs tests/e2e/special_weapon_repel_staging.test.mjs tests/e2e/aimed_pilot_orientation.test.mjs tests/e2e/aimed_path_preparation.test.mjs tests/e2e/bomb_pilot_orientation.test.mjs tests/e2e/bomb_path_preparation.test.mjs tests/e2e/menu_flight_evidence.test.mjs tests/e2e/timed_prize_visual_preparation.test.mjs tests/e2e/bot_encounter_staging.test.mjs tests/e2e/extreme_safety_return.test.mjs tests/e2e/weapon_lifecycle_fixture.test.mjs tests/e2e/brick_weapon_stage.test.mjs tests/e2e/qa_trace_capture.test.mjs tests/e2e/weapon_birth_view_evidence.test.mjs tests/e2e/spectator_bot_audio.test.mjs tests/e2e/client_debug_overhead_probe.test.mjs
 	cargo test -p zubspace --quiet
@@ -515,9 +519,43 @@ test-e2e-moving-peers-gpu: build-client build-server
 test-e2e-single-bullet:
 	node tests/e2e/single_bullet_damage.mjs
 
+# New browser lanes (tests/lanes, docs/browser-lanes.md): one claim each,
+# against a scripted-route bot, built beside the old lanes above.
+LANES := bomb bullet respawn counterfire roster
+
+test-lane-bomb test-lane-bullet test-lane-respawn test-lane-counterfire test-lane-roster: test-lane-%: build-client build-server
+	node tests/lanes/$*_lane.mjs
+
+# Every lane, one after another; stops at the first failure.
+test-lanes: build-client build-server
+	@for lane in $(LANES); do echo "== $$lane"; node tests/lanes/$${lane}_lane.mjs || exit 1; done
+
+# Measurement, not a gate: bot motion smoothness and frame cadence, under Xvfb.
+test-lane-motion: build-client build-server
+	ZUBSPACE_LANE_RIG=xvfb ZUBSPACE_E2E_HEADLESS=0 $(NIX_SHELL) -p xvfb-run --run 'xvfb-run -a -s "-screen 0 1440x1000x24" node tests/lanes/motion_lane.mjs'
+
+# The same lanes with a Firefox pilot (headless; ZUBSPACE_FIREFOX_HEADLESS=0 for headed).
+test-lane-bomb-firefox test-lane-bullet-firefox test-lane-respawn-firefox test-lane-counterfire-firefox test-lane-roster-firefox: test-lane-%-firefox: build-client build-server
+	ZUBSPACE_LANE_BROWSER=firefox $(NIX_SHELL) -p geckodriver --run 'node tests/lanes/$*_lane.mjs'
+
+test-lanes-firefox: test-lane-bomb-firefox test-lane-bullet-firefox test-lane-respawn-firefox test-lane-counterfire-firefox test-lane-roster-firefox
+
+# Trend, not a gate: the old autonomous bot lane repeated (ZUBSPACE_LANE_SOAK_RUNS,
+# default 20) under Xvfb, reporting a pass rate and failures by type.
+test-lanes-soak: build-client build-server
+	$(NIX_SHELL) -p xvfb-run --run 'node tests/lanes/soak.mjs'
+
+# The lanes as an acceptance run: clean tree, pinned head, per-lane logs, result.json.
+test-lane-acceptance:
+	scripts/lane_acceptance.sh
+
+test-lane-acceptance-list:
+	scripts/lane_acceptance.sh --list
+
 test-e2e-bots: build-client build-server
 	# Retain two moving bots with ordinary physics, recharge and damage.
-	# Mute weapons only on collision lives1,2 for human-owned lethal proofs.
+	# Mute weapons only on collision lives1,2 for human-owned lethal proofs;
+	# those lives also leave prizes alone, so a natural Shield can't save them.
 	# Fresh hostile successors still must prove lethal counterfire and firing
 	# facing in the unchanged script; no stationary fixture is selected.
 	ZUBSPACE_E2E_BOT_SPAWN_FIXTURE=central ZUBSPACE_SERVER_TEST_PASSIVE_BOT_LIFE_SEQ=1,2 ZUBSPACE_SMOKE_BOT_COUNT=2 ZUBSPACE_SMOKE_LOG_LEVEL=debug ZUBSPACE_E2E_HEADLESS=0 ZUBSPACE_E2E_REQUIRE_AUDIO_GESTURE=1 node tests/e2e/bot_authority.mjs

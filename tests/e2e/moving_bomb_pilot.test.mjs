@@ -199,3 +199,21 @@ test("a safe current wire heading fires without chasing a slightly smaller miss 
  assert.equal(wide.current.safeToAttempt,false);
  assert.notEqual(wide.candidate.direction,2,'the existing miss limit cannot be bypassed');
 });
+
+test("a fast retreat adds afterburner only with two bombs of energy in reserve", () => {
+  const plan = { desiredVelocityX: 0, desiredVelocityY: 280 };
+  const pilot = { playerVelocityX: 0, playerVelocityY: 0, playerOrientation: 0 };
+  const flush = movingBombControlStep(plan, { ...pilot, playerEnergy: 1700 });
+  assert.deepEqual(flush.keys, ["s", "Shift"], "reverse thrust away, bow kept on the target");
+  assert.equal(flush.afterburner, true);
+  assert.deepEqual(movingBombControlStep(plan, { ...pilot, playerEnergy: 699 }).keys, ["s"],
+    "below the reserve the pilot saves its energy for bombs");
+  assert.deepEqual(movingBombControlStep(plan, pilot).keys, ["s"], "unknown energy never burns");
+  const cruise = movingBombControlStep({ desiredVelocityX: 0, desiredVelocityY: 150 },
+    { ...pilot, playerEnergy: 1700 });
+  assert.ok(!cruise.keys.includes("Shift"), "cruise speed needs no afterburner");
+  const turn = movingBombControlStep({ desiredVelocityX: 280, desiredVelocityY: 0 },
+    { ...pilot, playerEnergy: 1700 });
+  assert.ok(!turn.keys.includes("Shift"), "a turn without thrust never holds Shift");
+});
+

@@ -161,6 +161,16 @@ impl Game {
             self.ship.fake_antiwarp_timer,
             self.ship.bomb_cooldown,
         ) {
+            // Without a portal, warping needs full energy. Stealth, cloak and
+            // other drains keep it below that, so say why nothing happened.
+            if warp_blocked_by_energy(
+                has_portal,
+                self.ship.energy,
+                self.ship.max_energy,
+                self.ship.fake_antiwarp_timer,
+            ) {
+                self.push_notification("Must have full energy to warp.", ORANGE);
+            }
             return;
         }
         // The reference game blocks warp when an enemy's antiwarp aura covers the ship.

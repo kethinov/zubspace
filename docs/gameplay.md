@@ -134,7 +134,7 @@ or WASD with `,` `.` `/`. Mapping is in `src/input.rs`
 | Multifire on/off | `-` or Delete |
 | Place portal, or warp to it | 0 |
 | Place portal | Shift+Insert |
-| Warp | Insert: to your portal if one is placed, otherwise home (needs full energy) |
+| Warp | Insert: to your portal if one is placed, otherwise home (needs full energy; without it, "Must have full energy to warp." appears) |
 | Random warp | Shift+0 or Backspace (Backspace still deletes while chatting) |
 | Attach / detach | F7 |
 | Player list | Space shows or hides it, and it stays up while you fly. F2 switches between the full table and a narrow names-and-points view (and shows a hidden list). PgUp/PgDn page it; Shift+PgUp/PgDn show one row fewer or more |
@@ -569,10 +569,12 @@ picks one goal, in order:
    unless they have X-Radar.
 4. Pick up a nearby prize (within 640 px) when below 65% energy.
 5. Fight another bot, if humans are present but it has none assigned.
-6. Otherwise, patrol near the map centre: every six seconds the bot picks a
-   point 256 px from the centre that it can reach in a straight line, flies
-   there, slows down within 128 px of it and waits. With no such point it
-   steers at the centre itself.
+6. Otherwise, patrol near the map centre: the bot flies between eight points
+   256 px from the centre that it can reach in a straight line, in an order
+   that changes every six seconds, slowing down as it nears each. Once within
+   80 px of a point it heads for another, and it doesn't go back to that
+   point until it has reached a different one, so it never parks or dithers. With no such
+   point it steers at the centre itself.
 
 Bots fly with their ship's real turning, thrust and speed, collide with walls,
 doors and bricks, and aim with the tier's lead and accuracy. They use their

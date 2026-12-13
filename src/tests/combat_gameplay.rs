@@ -2126,6 +2126,17 @@ fn warp_requires_full_energy_without_portal_and_respects_settle_delay() {
 }
 
 #[test]
+fn a_warp_refused_for_energy_is_told_apart_from_other_refusals() {
+    // Stealth or cloak keeps energy below maximum: that refusal gets a message.
+    assert!(warp_blocked_by_energy(false, 990.0, 1000.0, 0.0));
+    // A portal warp needs no energy, the settle timer is its own refusal, and
+    // full energy is no energy refusal at all.
+    assert!(!warp_blocked_by_energy(true, 10.0, 1000.0, 0.0));
+    assert!(!warp_blocked_by_energy(false, 990.0, 1000.0, 0.5));
+    assert!(!warp_blocked_by_energy(false, 1000.0, 1000.0, 0.0));
+}
+
+#[test]
 fn mines_trigger_on_active_bots_only() {
     let mut tuning = ArenaTuning::continuum_skirmish_default();
     tuning.ships[1].radius_pixels = 14.0;

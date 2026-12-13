@@ -102,6 +102,8 @@ function mimeType(filename) {
   if (filename.endsWith(".js")) return "text/javascript; charset=utf-8";
   if (filename.endsWith(".wasm")) return "application/wasm";
   if (filename.endsWith(".png")) return "image/png";
+  if (filename.endsWith(".css")) return "text/css; charset=utf-8";
+  if (filename.endsWith(".svg")) return "image/svg+xml";
   if (filename.endsWith(".wav") || filename.endsWith(".wa2")) return "audio/wav";
   return "application/octet-stream";
 }

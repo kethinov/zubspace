@@ -103,6 +103,17 @@ pub(crate) fn warp_available(
         && (has_portal || (bomb_cooldown <= 0.0 && energy >= max_energy))
 }
 
+/// Warp was refused only because energy is below maximum: there is no portal
+/// to use and the antiwarp settle timer is not what stopped it.
+pub(crate) fn warp_blocked_by_energy(
+    has_portal: bool,
+    energy: f32,
+    max_energy: f32,
+    fake_antiwarp_timer: f32,
+) -> bool {
+    !has_portal && !antiwarp_settle_active(fake_antiwarp_timer) && energy < max_energy
+}
+
 pub(crate) fn manual_warp_bomb_cooldown_after(current: f32, reuse_delay: f32) -> f32 {
     current.max(reuse_delay)
 }

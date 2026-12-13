@@ -40,7 +40,7 @@ const BOT_COMBAT_AIM_STOP_DISTANCE: f32 = 96.0;
 // nonlethal even during a sustained close-range engagement.
 const BOT_FIRE_COOLDOWN_MULTIPLIER: u32 = 2;
 const BOT_NAVIGATION_STOP_DISTANCE: f32 = 12.0;
-const BOT_IDLE_HOLD_DISTANCE: f32 = 128.0;
+const BOT_IDLE_HOLD_DISTANCE: f32 = 48.0;
 const BOT_PRIZE_ENERGY_FRACTION: f32 = 0.65;
 const BOT_PRIZE_SEEK_RADIUS: f32 = 640.0;
 const BOT_HUMAN_TARGET_STALE_SECONDS: u32 = 2;
@@ -271,6 +271,14 @@ pub(super) fn step_server_bots(
             bot.velocity_y = tangent_y * 60.0;
             bot.reset_loadout_at_tick(server_tick);
             bot.begin_actor_motion_segment();
+            tracing::debug!(
+                server_tick,
+                bot_id = bot.player.id,
+                life_seq = bot.life_seq,
+                x = bot.x,
+                y = bot.y,
+                "server bot respawned"
+            );
             pending_lifecycle_events.push(serde_json::json!({
                 "type": "server_actor_respawn_committed",
                 "actorKind": "bot",
@@ -356,6 +364,13 @@ pub(super) fn step_server_bots(
         }
         let e2e_stationary_motion = bot.e2e_stationary_motion_active(bot_in_safe_zone, server_tick);
         let e2e_passive_fire = bot.e2e_passive_fire_active();
+        #[cfg(debug_assertions)]
+        let e2e_route_motion = bot.e2e_route.is_some();
+        #[cfg(not(debug_assertions))]
+        let e2e_route_motion = false;
+        // Both debug fixtures replace the bot's own steering, so neither
+        // brakes, follows walls nor takes a wall impulse.
+        let e2e_scripted_motion = e2e_stationary_motion || e2e_route_motion;
         let safe_escape_target = if bot_in_safe_zone {
             next_safe_egress_target(bot, map, &door_seeds, &blocking_bricks)
         } else {
@@ -463,14 +478,21 @@ pub(super) fn step_server_bots(
             .or(hostile_bot);
         // Nothing to do: patrol near the arena centre.
         let patrol = target.is_none().then(|| {
-            idle_patrol_point(bot.player.id, server_tick, center, |x, y| {
-                reachable(x, y)
-                    && !world_position_in_safe_tile_for_map(
-                        map,
-                        x.round().clamp(0.0, f32::from(u16::MAX)) as u16,
-                        y.round().clamp(0.0, f32::from(u16::MAX)) as u16,
-                    )
-            })
+            idle_patrol_point(
+                bot.player.id,
+                server_tick,
+                center,
+                (bot.x, bot.y),
+                &mut bot.idle_patrol_reached,
+                |x, y| {
+                    reachable(x, y)
+                        && !world_position_in_safe_tile_for_map(
+                            map,
+                            x.round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                            y.round().clamp(0.0, f32::from(u16::MAX)) as u16,
+                        )
+                },
+            )
         });
         let patrol = patrol.flatten();
         let target = target.unwrap_or_else(|| {
@@ -633,7 +655,7 @@ pub(super) fn step_server_bots(
             && bot.velocity_x.hypot(bot.velocity_y) > 120.0;
         if (hostile_target_approach || carrier_overspeed || point_overspeed || idle_hold)
             && turn_remaining > 0.125
-            && !e2e_stationary_motion
+            && !e2e_scripted_motion
         {
             let brake = 0.92_f32.powf(dt_seconds * 60.0);
             bot.velocity_x *= brake;
@@ -660,7 +682,63 @@ pub(super) fn step_server_bots(
         } else {
             BOT_NAVIGATION_STOP_DISTANCE
         };
-        if e2e_stationary_motion {
+        // A turret-mode route bot faces the nearest live human outside safety.
+        #[cfg(debug_assertions)]
+        let e2e_turret_target = bot
+            .e2e_route
+            .and_then(|route| route.fire_interval_ticks)
+            .and_then(|_| {
+                human_targets
+                    .iter()
+                    .filter(|human| human.player_id.is_some() && !human.in_safe_zone)
+                    .min_by(|left, right| {
+                        let left = (left.x - bot.x).hypot(left.y - bot.y);
+                        let right = (right.x - bot.x).hypot(right.y - bot.y);
+                        left.total_cmp(&right)
+                    })
+                    .copied()
+            });
+        #[cfg(debug_assertions)]
+        let e2e_route_velocity = bot.e2e_route.as_mut().map(|route| {
+            route.step(
+                bot.x,
+                bot.y,
+                dt_seconds,
+                e2e_turret_target.map(|human| human.x),
+            )
+        });
+        #[cfg(not(debug_assertions))]
+        let e2e_route_velocity: Option<(f32, f32)> = None;
+        if let Some((velocity_x, velocity_y)) = e2e_route_velocity {
+            bot.velocity_x = velocity_x;
+            bot.velocity_y = velocity_y;
+            // Face the direction of travel so the drawn ship matches its
+            // motion; a turret that has stopped faces its human instead, on a
+            // protocol heading as an ordinary shot would be.
+            #[cfg(debug_assertions)]
+            let facing = e2e_turret_target
+                .filter(|_| velocity_x == 0.0 && velocity_y == 0.0)
+                .map(|human| {
+                    nearest_protocol_orientation(
+                        (human.x - bot.x)
+                            .atan2(-(human.y - bot.y))
+                            .rem_euclid(std::f32::consts::TAU)
+                            / std::f32::consts::TAU,
+                    )
+                });
+            #[cfg(not(debug_assertions))]
+            let facing: Option<f32> = None;
+            bot.orientation = facing.unwrap_or_else(|| {
+                velocity_x
+                    .atan2(-velocity_y)
+                    .rem_euclid(std::f32::consts::TAU)
+                    / std::f32::consts::TAU
+            });
+            bot.direction = protocol_direction(bot.orientation);
+            bot.wall_follow_until_tick = None;
+            bot.wall_follow_x = 0;
+            bot.wall_follow_y = 0;
+        } else if e2e_stationary_motion {
             if bot.velocity_x != 0.0 || bot.velocity_y != 0.0 {
                 tracing::info!(
                     server_tick,
@@ -693,7 +771,7 @@ pub(super) fn step_server_bots(
             bot.wall_follow_until_tick = None;
             bot.wall_follow_x = 0;
             bot.wall_follow_y = 0;
-        } else if !e2e_stationary_motion {
+        } else if !e2e_scripted_motion {
             release_bot_wall_following_for_clear_route(
                 bot,
                 direct_steering_orientation,
@@ -706,7 +784,7 @@ pub(super) fn step_server_bots(
         clamp_velocity(bot, server_tick);
         let collision =
             move_bot_with_collision(bot, dt_seconds, map, &door_seeds, &blocking_bricks);
-        if !e2e_stationary_motion && !carrier_on_route && !bot.shutdown_active(server_tick) {
+        if !e2e_scripted_motion && !carrier_on_route && !bot.shutdown_active(server_tick) {
             apply_bot_wall_following_impulse(
                 bot,
                 collision,
@@ -810,8 +888,53 @@ pub(super) fn step_server_bots(
             );
         }
 
-        if let Some(prize) = prizes.iter().find(|prize| bot_overlaps_prize(bot, prize)) {
+        // A debug E2E passive life is a target a human must kill. Leaving
+        // greens for others keeps a natural Shield from making it shrug off
+        // the proof's lethal bomb; release builds never have passive lives.
+        if !e2e_passive_fire
+            && let Some(prize) = prizes.iter().find(|prize| bot_overlaps_prize(bot, prize))
+        {
             pending_prize_claims.push((bot.player.id, prize.collectible_id));
+        }
+
+        // A turret-mode route bot fires its ordinary guns on its schedule
+        // once it has stopped across from its human. Fire delay, energy,
+        // damage and the whole weapon path stay ordinary.
+        #[cfg(debug_assertions)]
+        if let (Some(interval), Some(human), Some(gun)) = (
+            bot.e2e_route.and_then(|route| route.fire_interval_ticks),
+            e2e_turret_target,
+            bot.gun_weapon_data(),
+        ) {
+            let holding = bot.velocity_x == 0.0 && bot.velocity_y == 0.0;
+            let scheduled = bot.last_fire_tick.is_none_or(|last| {
+                crate::continuum::continuum_tick_elapsed(server_tick, last) >= interval
+            });
+            let energy =
+                crate::authority::EnergyPool::new(bot.energy, bot.max_energy, bot.energy_remainder);
+            let energy_cost =
+                crate::arena_settings::arena_ship_weapon_energy_cost(bot.player.ship, gun);
+            if holding
+                && scheduled
+                && !recipient_ids.is_empty()
+                && !bot_in_safe_zone
+                && bot_fire_ready(bot, server_tick, gun)
+                && energy.can_spend_weapon_energy(f32::from(energy_cost))
+            {
+                pending_fires.push(PendingBotFire {
+                    bot_id: bot.player.id,
+                    life_seq: bot.life_seq,
+                    source_runtime: bot.runtime_identity(),
+                    target_human_player_id: human.player_id,
+                    x: bot.x,
+                    y: bot.y,
+                    velocity_x: 0.0,
+                    velocity_y: 0.0,
+                    orientation: bot.orientation,
+                    direction: bot.direction,
+                    weapon_data: gun,
+                });
+            }
         }
 
         if e2e_passive_fire {
@@ -1825,15 +1948,24 @@ fn nearest_point(x: f32, y: f32, points: &[(f32, f32)]) -> Option<(f32, f32)> {
 const BOT_IDLE_PATROL_RADIUS: f32 = 256.0;
 const BOT_IDLE_PATROL_TICKS: u32 = 600;
 
-/// Where an idle bot patrols: a point near the centre that changes every six
-/// seconds, so it flies a few hundred pixels, slows down and waits instead of
-/// circling one point. The first of eight directions, in a per-bot shuffled
-/// order, that the bot can reach in a straight line wins; with none, the bot
-/// steers at the centre as before.
+/// How near a patrol point counts as reached: past the distance at which the
+/// bot starts holding, so arriving moves it on to another point.
+const BOT_IDLE_PATROL_REACHED: f32 = 80.0;
+
+/// Where an idle bot patrols: one of eight points 256 px from the centre, in a
+/// per-bot shuffled order that changes every six seconds, so it flies between
+/// them, slowing near each, instead of circling one point. The first point the
+/// bot can reach in a straight line wins, skipping one it is within reach of
+/// and the one it reached last (`reached`, updated here), so it moves on
+/// instead of parking or dithering at the edge of a point. If it has reached
+/// every usable point it holds at the first. With none usable, the bot steers
+/// at the centre as before.
 fn idle_patrol_point(
     bot_id: u16,
     server_tick: u32,
     center: (u16, u16),
+    bot_position: (f32, f32),
+    reached: &mut Option<(f32, f32)>,
     usable: impl Fn(f32, f32) -> bool,
 ) -> Option<(f32, f32)> {
     let (cx, cy) = (f32::from(center.0), f32::from(center.1));
@@ -1842,7 +1974,7 @@ fn idle_patrol_point(
         .wrapping_mul(2_654_435_761)
         .wrapping_add(period.wrapping_mul(40_503))
         .rotate_left(7);
-    (0..8_u32)
+    let candidates = (0..8_u32)
         .map(|step| {
             let turn = (start.wrapping_add(step.wrapping_mul(3)) % 8) as f32 / 8.0;
             let angle = turn * std::f32::consts::TAU;
@@ -1851,7 +1983,21 @@ fn idle_patrol_point(
                 cy - BOT_IDLE_PATROL_RADIUS * angle.cos(),
             )
         })
-        .find(|&(x, y)| usable(x, y))
+        .filter(|&(x, y)| usable(x, y))
+        .collect::<Vec<_>>();
+    let within_reach = |&(x, y): &(f32, f32)| {
+        distance_squared(bot_position.0, bot_position.1, x, y)
+            < BOT_IDLE_PATROL_REACHED * BOT_IDLE_PATROL_REACHED
+    };
+    if let Some(point) = candidates.iter().copied().find(within_reach) {
+        *reached = Some(point);
+    }
+    let last = *reached;
+    candidates
+        .iter()
+        .copied()
+        .find(|point| !within_reach(point) && Some(*point) != last)
+        .or_else(|| candidates.first().copied())
 }
 
 /// How far a target behind walls must be before a bot detours along the hub
@@ -3511,6 +3657,88 @@ mod tests {
     }
 
     #[test]
+    fn a_route_bot_shuttles_along_its_line_at_a_fixed_speed() {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::state::ServerState {
+            config: crate::config::ServerConfig {
+                bot_count: 1,
+                ..crate::config::ServerConfig::default()
+            },
+            ..crate::state::ServerState::default()
+        }));
+        let route = {
+            let mut guard = state.lock().expect("state");
+            guard.initialize_configured_bots();
+            let (x, y) = super::server_spawn_coordinates(guard.zone_map());
+            let route =
+                crate::state::E2eBotRoute::parse(&format!("{},{},160,160", x, u32::from(y) + 300))
+                    .expect("route");
+            guard.bots[0].e2e_route = Some(route);
+            route
+        };
+        let mut joined_at = None;
+        let mut min_x = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut turns = 0;
+        let mut last_eastbound = None;
+        // Ticks are hundredths of a second; step at 50 Hz for 20 s.
+        for tick in (100_u32..2100).step_by(2) {
+            step_server_bots(&state, tick);
+            let guard = state.lock().expect("state");
+            let bot = &guard.bots[0];
+            assert!(bot.alive(), "nothing threatens a lone bot");
+            assert!(bot.e2e_passive_fire_active(), "a route bot never fires");
+            let speed = bot.velocity_x.hypot(bot.velocity_y);
+            assert!(
+                (speed - route.speed).abs() < 0.5,
+                "the bot flies at the route speed ({speed} at tick {tick})"
+            );
+            // A fresh spawn flies diagonally to the eastern end, then shuttles.
+            if joined_at.is_none() && (bot.y - route.y).abs() < 0.5 && bot.velocity_y.abs() < 0.5 {
+                joined_at = Some(tick);
+            }
+            if joined_at.is_some() {
+                assert!(
+                    (bot.y - route.y).abs() < 0.5,
+                    "the bot stays on its line ({} at tick {tick})",
+                    bot.y
+                );
+                assert!(bot.velocity_y.abs() < 0.5, "it moves along the line");
+                min_x = min_x.min(bot.x);
+                max_x = max_x.max(bot.x);
+                let eastbound = bot.velocity_x > 0.0;
+                if last_eastbound.is_some_and(|last| last != eastbound) {
+                    turns += 1;
+                }
+                last_eastbound = Some(eastbound);
+            }
+        }
+        let joined_at = joined_at.expect("the bot reaches its line");
+        assert!(
+            joined_at < 600,
+            "it joins the line within 5 s (tick {joined_at})"
+        );
+        // About 2 s per 320 px pass after joining.
+        assert!(turns >= 6, "the bot turns back at each end ({turns} turns)");
+        let reach = route.speed * 0.02 + 0.5;
+        assert!(
+            min_x >= route.x - route.half_length - reach,
+            "west end {min_x}"
+        );
+        assert!(
+            max_x <= route.x + route.half_length + reach,
+            "east end {max_x}"
+        );
+        assert!(
+            min_x <= route.x - route.half_length + reach,
+            "it reaches the west end {min_x}"
+        );
+        assert!(
+            max_x >= route.x + route.half_length - reach,
+            "it reaches the east end {max_x}"
+        );
+    }
+
+    #[test]
     fn an_idle_bot_patrols_near_the_centre_instead_of_circling_it() {
         let state = std::sync::Arc::new(std::sync::Mutex::new(crate::state::ServerState {
             config: crate::config::ServerConfig {
@@ -3525,9 +3753,9 @@ mod tests {
             let (x, y) = super::server_spawn_coordinates(guard.zone_map());
             (f32::from(x), f32::from(y))
         };
-        let mut path = 0.0_f32;
         let mut farthest = 0.0_f32;
-        let mut last: Option<(f32, f32)> = None;
+        let mut winding = 0.0_f32;
+        let mut samples: Vec<(u32, f32, f32)> = Vec::new();
         // Ticks are hundredths of a second; step at about 50 Hz for 40 s.
         for tick in (100_u32..4100).step_by(2) {
             step_server_bots(&state, tick);
@@ -3535,21 +3763,66 @@ mod tests {
             let bot = &guard.bots[0];
             assert!(bot.alive(), "nothing threatens a lone bot");
             if tick >= 2100 {
-                if let Some((x, y)) = last {
-                    path += (bot.x - x).hypot(bot.y - y);
+                let angle = (bot.y - center.1).atan2(bot.x - center.0);
+                if let Some(&(_, x, y)) = samples.last() {
+                    let previous = (y - center.1).atan2(x - center.0);
+                    let mut turn = angle - previous;
+                    if turn > std::f32::consts::PI {
+                        turn -= std::f32::consts::TAU;
+                    } else if turn < -std::f32::consts::PI {
+                        turn += std::f32::consts::TAU;
+                    }
+                    winding += turn;
                 }
                 farthest = farthest.max((bot.x - center.0).hypot(bot.y - center.1));
+                samples.push((tick, bot.x, bot.y));
             }
-            last = Some((bot.x, bot.y));
         }
         assert!(
-            farthest < 300.0,
+            farthest < 320.0,
             "the bot stays near the centre ({farthest} px)"
         );
+        // Circling the centre point wound around it several times in 20 s.
+        let turns = winding.abs() / std::f32::consts::TAU;
         assert!(
-            path < 600.0,
-            "the bot patrols instead of circling ({path} px in the last 20 s)"
+            turns < 1.0,
+            "the bot patrols instead of circling ({turns} turns in the last 20 s)"
         );
+        // A patrolling bot never parks: like the browser bot lane, every four
+        // seconds it moves at least 16 px.
+        for (index, &(start, x, y)) in samples.iter().enumerate() {
+            let window = samples[index..]
+                .iter()
+                .take_while(|(tick, ..)| tick - start <= 400)
+                .collect::<Vec<_>>();
+            if window.last().is_none_or(|(tick, ..)| tick - start < 400) {
+                break;
+            }
+            let moved = window
+                .iter()
+                .map(|(_, wx, wy)| (wx - x).hypot(wy - y))
+                .fold(0.0_f32, f32::max);
+            assert!(
+                moved >= 16.0,
+                "the bot parked from tick {start} ({moved} px in four seconds)"
+            );
+        }
+        // Nor does it dither at the edge of one point: over any eight seconds
+        // it gets well away from where it was (the browser lane wants 64 px).
+        for (index, &(start, x, y)) in samples.iter().enumerate() {
+            if samples.last().is_none_or(|(tick, ..)| tick - start < 800) {
+                break;
+            }
+            let moved = samples[index..]
+                .iter()
+                .take_while(|(tick, ..)| tick - start <= 800)
+                .map(|(_, wx, wy)| (wx - x).hypot(wy - y))
+                .fold(0.0_f32, f32::max);
+            assert!(
+                moved >= 128.0,
+                "the bot dithered from tick {start} ({moved} px in eight seconds)"
+            );
+        }
     }
 
     fn isolated_solid_tile_with_open_upper_left() -> (usize, usize) {

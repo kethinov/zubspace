@@ -3440,7 +3440,7 @@ export async function prepareBotSuccessorObservation({ actor, playerId, predeces
     if (left <= 0) throw new Error('bot successor observation setup exceeded its budget');
     return left;
   };
-  const routes = [], originRecoveries = [];
+  const routes = [], originRecoveries = [], shortLegs = [];
   while (!ready(await read())) {
     const before = await read();
     if (before.playerAlive !== true || before.serverPlayerAlive !== true) {
@@ -3464,6 +3464,16 @@ export async function prepareBotSuccessorObservation({ actor, playerId, predeces
         remaining();
         continue;
       }
+      // A leg can fall short when a bot shoves the ship off its line. Plan
+      // again from where the ship now is, a bounded number of times, within
+      // the same budget; the presentation wait below still owns the verdict.
+      if (error.message === 'genuine authored navigation did not reach its planned leg' &&
+          shortLegs.length < 3) {
+        const at = await read();
+        shortLegs.push({ x: at.playerX, y: at.playerY });
+        remaining();
+        continue;
+      }
       const after=await read();
       if (error.message !== 'authored navigation crossed a lifecycle boundary' ||
           (after.playerLifeSeq === before.playerLifeSeq && after.playerAlive === true && after.serverPlayerAlive === true)) throw error;
@@ -3473,7 +3483,7 @@ export async function prepareBotSuccessorObservation({ actor, playerId, predeces
   const beforeBrake=await read();
   const braking=beforeBrake.playerAlive === true && beforeBrake.serverPlayerAlive === true
     ? await brake(actor,Math.min(3_000,remaining())) : null;
-  return { needed:true,keysOnly:true,searchPoint,routes,originRecoveries,braking };
+  return { needed:true,keysOnly:true,searchPoint,routes,originRecoveries,shortLegs,braking };
 }
 
 export async function waitForPresentedLiveBotSuccessor({

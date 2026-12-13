@@ -544,6 +544,81 @@ fn frames_shrink_towards_one_ticks_refill_once_the_budget_runs_low() {
 }
 
 #[test]
+fn a_respawned_bot_life_starts_without_its_predecessors_aoi_tier() {
+    // Tier memory is keyed by player id, so a bot's next life must not
+    // inherit the sticky Near tier its predecessor earned: dead bots are left
+    // out of the snapshot that rebuilds the memory.
+    let state = Arc::new(Mutex::new(ServerState {
+        config: ServerConfig {
+            bot_count: 1,
+            ..ServerConfig::default()
+        },
+        ..ServerState::default()
+    }));
+    state.lock().unwrap().initialize_configured_bots();
+    let (tx, rx) = mpsc::channel();
+    let observer = register_connection(&state, tx);
+    join_arena(&state, observer, 0);
+    drain_available(&rx);
+    let bot_id = crate::state::SERVER_BOT_ID_BASE;
+    let (observer_x, observer_y) = (8_000_u16, 8_000_u16);
+    {
+        let mut locked = state.lock().unwrap();
+        let packet = large_position_from_client(
+            observer,
+            &client_position_packet(1, observer_x, observer_y),
+        )
+        .unwrap();
+        locked.set_client_position(observer, packet);
+        seed_snapshot_motion(locked.clients.get_mut(&observer).unwrap());
+    }
+    let tier = |state: &Arc<Mutex<ServerState>>| {
+        state.lock().unwrap().clients[&observer]
+            .aoi_tier_memory
+            .get(&bot_id)
+            .copied()
+    };
+    {
+        let mut locked = state.lock().unwrap();
+        let bot = &mut locked.bots[0];
+        bot.x = f32::from(observer_x) + 64.0;
+        bot.y = f32::from(observer_y);
+        bot.velocity_x = 0.0;
+        bot.velocity_y = 0.0;
+        locked.arena_tick = 2;
+    }
+    emit_snapshots_for_tick_at_tick(&state, 1_000);
+    assert_eq!(tier(&state), Some(crate::visibility::AoiTier::Near));
+
+    state.lock().unwrap().bots[0].respawn_at_tick = Some(2_000);
+    state.lock().unwrap().arena_tick = 4;
+    emit_snapshots_for_tick_at_tick(&state, 1_002);
+    assert_eq!(tier(&state), None, "a dead bot is dropped from tier memory");
+
+    // The next life appears just inside the Near hysteresis margin, where a
+    // remembered Near tier would keep it Near.
+    let respawn_distance =
+        crate::visibility::NEAR_AOI_RADIUS_PX + crate::visibility::AOI_HYSTERESIS_MARGIN_PX / 2.0;
+    {
+        let mut locked = state.lock().unwrap();
+        let bot = &mut locked.bots[0];
+        bot.respawn_at_tick = None;
+        bot.life_seq += 1;
+        bot.x = f32::from(observer_x) + respawn_distance;
+        bot.y = f32::from(observer_y);
+    }
+    let (near, mid) = compute_aoi_entities(&state.lock().unwrap(), observer);
+    assert!(
+        near.iter().all(|(id, _)| *id != bot_id),
+        "the new life is not sticky-near"
+    );
+    assert!(
+        mid.iter().any(|(id, _, _, _)| *id == bot_id),
+        "the new life classifies on plain radii"
+    );
+}
+
+#[test]
 fn an_over_budget_frame_holds_a_moving_bot_instead_of_being_skipped() {
     let state = Arc::new(Mutex::new(ServerState {
         config: ServerConfig {

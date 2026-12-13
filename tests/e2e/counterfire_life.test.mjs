@@ -116,6 +116,12 @@ test('assignment witnesses retain native hunter rotation across full u16 tick wr
   assert.equal(counterfireAssignmentWitness(structured, options).assignedBotId, 768);
 });
 
+const deathLine = (victimId, victimLifeSeq) => JSON.stringify({fields: {message: 'server player death',
+  damage_seq: 41, projectile_id: 9, server_tick: 70001, killer_id: 769, victim_id: victimId,
+  victim_life_seq: victimLifeSeq, victim_next_life_seq: victimLifeSeq + 1, killer_life_seq: 4, weapon: 1,
+  energy_before: 100, energy_after: 0, killed_bounty: 10, flag_transfer: 0, green_id: 0,
+  green_collectible_id: 0, respawn_delay_ms: 5000}}) + '\n';
+
 async function alignmentFixture(mode = 'rotate') {
   const metrics = {selfPlayerId: 0, playerLifeSeq: 4, playerShip: 0, selfRosterShip: 0,
     playerAlive: true, serverPlayerAlive: true, latestSnapshotServerTick: 70000,
@@ -135,7 +141,11 @@ async function alignmentFixture(mode = 'rotate') {
     const result = await alignCounterfireAssignment({read, waitUntil, server, botIds: [768, 769], desiredBotId: 768,
       changeShip: async (before, ship) => {
         changes.push({beforeLife: before.playerLifeSeq, ship});
-        metrics.playerLifeSeq += mode === 'skip-life' ? 2 : 1;
+        if (mode === 'death-during-change' || mode === 'wrong-death') {
+          // A hostile bot kills the pilot while the ship change completes.
+          server.logs.push(deathLine(mode === 'wrong-death' ? 1 : 0, metrics.playerLifeSeq));
+          metrics.playerLifeSeq += 2;
+        } else metrics.playerLifeSeq += mode === 'skip-life' ? 2 : 1;
         metrics.playerShip = ship; metrics.selfRosterShip = ship; metrics.latestSnapshotServerTick += 2;
         if (mode === 'change-scope') metrics.localGameplayState.authorityScopeServerSessionId = '2';
         return changes.at(-1);
@@ -215,4 +225,16 @@ test('facing bait follows the fresh exact-life native hunter rather than roster 
   assert.equal(facingHunterTarget({...metrics, remotePlayers: [metrics.remotePlayers[0],
     {...metrics.remotePlayers[1], lifeSeq: 2}]}, [768, 769], assignmentLines()), null);
   assert.equal(facingHunterTarget(metrics, [768, 769], assignmentLines().split('\n')[0]), null);
+});
+
+test('a ship change interrupted by a logged death of the pilot is observed afresh, not failed', async () => {
+  const {result, error, changes} = await alignmentFixture('death-during-change');
+  assert.ifError(error);
+  assert.equal(result.desiredBotId, 768);
+  assert.equal(result.humanLifeSeq, 6, 'the assignment is observed on the life after the death');
+  assert.deepEqual(result.changes[0].interruptedByDeaths, [{killerId: 769, victimLifeSeq: 4, damageSeq: 41}]);
+  assert.equal(changes.length, 1);
+  const unexplained = await alignmentFixture('wrong-death');
+  assert.match(unexplained.error?.message ?? '', /exact genuine replacement life/,
+    "another player's death cannot explain a skipped life");
 });

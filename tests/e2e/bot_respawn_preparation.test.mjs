@@ -55,3 +55,15 @@ test('only an explicitly configured origin recovery may retry a narrow successor
   assert.equal(routes,2);assert.equal(recoveries,1);
  }
 });
+test('a leg that falls short is planned again from the ship, a bounded number of times',async()=>{
+ let metrics=missing();const actor={metricsState:async()=>({uiMetrics:metrics})};let attempts=0;
+ const result=await prepareBotSuccessorObservation({actor,playerId:768,predecessorLifeSeq:2,searchPoint:{x:8200,y:8200},
+  navigate:async()=>{attempts+=1;if(attempts<3)throw new Error('genuine authored navigation did not reach its planned leg');
+   metrics=visible();return {completedBy:'observed-scope'};},brake:async()=>({braked:true})});
+ assert.equal(attempts,3);assert.equal(result.shortLegs.length,2);
+ attempts=0;metrics=missing();
+ await assert.rejects(prepareBotSuccessorObservation({actor,playerId:768,predecessorLifeSeq:2,searchPoint:{x:8200,y:8200},
+  navigate:async()=>{attempts+=1;throw new Error('genuine authored navigation did not reach its planned leg');}}),
+  /did not reach its planned leg/);
+ assert.equal(attempts,4,'three re-plans, then the shortfall fails');
+});

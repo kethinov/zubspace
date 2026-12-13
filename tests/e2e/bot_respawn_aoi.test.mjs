@@ -18,8 +18,12 @@ test('far respawn retains the original timer and bounds presentation from mandat
  assert.equal(evaluate(trace().filter(x=>x.server_tick>5350)),null,'late spawn remains a failure');
  const late=trace().map(x=>({...x,target_x:x.server_tick>=5800?2000:4000}));
  assert.equal(evaluate(late),null,'a late in-range presentation cannot use the out-of-range exception');
- const near=trace();near[0].target_x=2306;assert.equal(evaluate(near),null,'birth must exceed the worst possible near envelope');
- const fast=trace();fast[0].target_x=2500;fast[0].velocity_x=2000;
+ const near=trace();near[0].target_x=2050;assert.equal(evaluate(near),null,'birth must exceed the plain near radius');
+ const band=trace();band[0].target_x=2145;assert.ok(evaluate(band),'a new life is born without hysteresis');
+ const quick=trace();quick[0].target_x=2145;
+ assert.equal(outsideAoiRespawnEvidence(json(quick),{...death,respawnDelayMs:100},observed,0),null,
+  'a respawn too quick to clear tier memory keeps the hysteresis envelope');
+ const fast=trace();fast[0].target_x=2400;fast[0].velocity_x=2000;
  assert.equal(evaluate(fast),null,'fast closing motion must enlarge the conservative near envelope');
 });
 test('AOI proof requires uninterrupted exact-life observations of this same live observer',()=>{
@@ -46,6 +50,9 @@ test('the test envelope remains bound to committed AOI constants and preserves t
  assert.match(source,/AOI_HYSTERESIS_MARGIN_PX: f32 = 256\.0/);
  assert.match(source,/AOI_PREDICTIVE_LEAD_MAX_PX: f32 = QUADRANT_SIZE_PX as f32/);
  assert.match(source,/QUADRANT_SIZE_PX: u16 = 1_024/);
+ const snapshot=fs.readFileSync('src/bin/zubspace_server/snapshot.rs','utf8');
+ assert.match(snapshot,/client\.aoi_tier_memory\.clear\(\);/,'tier memory is rebuilt from each snapshot');
+ assert.match(snapshot,/for bot in state\.bots\.iter\(\)\.filter\(\|bot\| bot\.alive\(\)\)/,'dead bots are left out of it');
  const caller=fs.readFileSync('tests/e2e/bot_combat_evidence.mjs','utf8');
  assert.match(caller,/BOT_RESPAWN_PRESENTATION_SLACK_TICKS = 150/);
 });

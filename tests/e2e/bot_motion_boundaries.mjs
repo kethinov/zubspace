@@ -108,9 +108,22 @@ export function offscreenMotionFinding(finding, samples, botId, spriteFrames) {
     // dimensions from this same native sprite frame, never a later viewport.
     const sized=Number.isFinite(witness.screenWidth) && witness.screenWidth>0 &&
       Number.isFinite(witness.screenHeight) && witness.screenHeight>0;
-    if (!(witness.entry.screenX < -128 || witness.entry.screenY < -128 ||
+    const offscreen=witness.entry.screenX < -128 || witness.entry.screenY < -128 ||
         (sized && (witness.entry.screenX>witness.screenWidth+128 ||
-          witness.entry.screenY>witness.screenHeight+128)))) return null;
+          witness.entry.screenY>witness.screenHeight+128));
+    if (!offscreen) {
+      // Only the last frame may be on screen, and only when that same native
+      // frame draws the ship at its authoritative position: the viewer's
+      // first sight of it is already correct (for example the camera cut to
+      // it on a respawn), so the stale off-screen pose was never seen.
+      const last=sample === selected.at(-1) && witnesses.length > 0;
+      const caughtUp=[witness.entry.authoritativeX, witness.entry.authoritativeY].every(Number.isFinite) &&
+        Math.abs(witness.entry.renderedX-witness.entry.authoritativeX) <= 1 &&
+        Math.abs(witness.entry.renderedY-witness.entry.authoritativeY) <= 1;
+      if (!last || !caughtUp) return null;
+      witnesses.push({...witness, enteredViewCaughtUp:true});
+      return {kind:'entered-view-at-authority',finding,witnesses};
+    }
     witnesses.push(witness);
   }
   return {kind:'draws-outside-proven-viewport',finding,witnesses};
